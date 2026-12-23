@@ -1,0 +1,110 @@
+<Window x:Class="Olive.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Untitled - Olive" Width="960" Height="640" MinWidth="360" MinHeight="240"
+        WindowStartupLocation="CenterScreen" Background="#FBFAF5"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="34" ResizeBorderThickness="6" GlassFrameThickness="0,0,0,1"
+                      CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Foreground" Value="#33322E" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#D9D6CA" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Root">
+        <!-- The page. The editor is moved around inside it so the caret stays put. -->
+        <Canvas x:Name="Page" Background="#FBFAF5" ClipToBounds="True" Cursor="IBeam"
+                Margin="0,0,0,106">
+            <TextBox x:Name="Editor" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+                     FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="20"
+                     Foreground="#2B2A27" CaretBrush="#2B2A27" SelectionBrush="#8A9A5B"
+                     UndoLimit="-1" AutomationProperties.Name="Page"
+                     HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden">
+                <TextBox.RenderTransform>
+                    <TransformGroup>
+                        <TranslateTransform x:Name="Shift" />
+                        <TranslateTransform x:Name="Carriage" />
+                    </TransformGroup>
+                </TextBox.RenderTransform>
+                <TextBox.Template>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" Background="Transparent" Focusable="False" />
+                    </ControlTemplate>
+                </TextBox.Template>
+            </TextBox>
+        </Canvas>
+
+        <!-- The bar along the bottom, and the pointer on it showing where the next letter lands.
+             The page above stops 106 short of the bottom: bar 90, pointer 14, gap 2. -->
+        <Border x:Name="Platen" Height="90" VerticalAlignment="Bottom">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Offset="0" Color="Black" />
+                    <GradientStop Offset="0.10" Color="#0A0A0A" />
+                    <GradientStop Offset="0.24" Color="#4A4A4A" />
+                    <GradientStop Offset="0.34" Color="#1E1E1E" />
+                    <GradientStop Offset="0.60" Color="Black" />
+                    <GradientStop Offset="1" Color="Black" />
+                </LinearGradientBrush>
+            </Border.Background>
+        </Border>
+        <Polygon x:Name="Pointer" Points="0,15 10,0 20,15" Fill="Black" IsHitTestVisible="False"
+                 HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,89">
+            <Polygon.RenderTransform>
+                <TranslateTransform x:Name="PointerShift" />
+            </Polygon.RenderTransform>
+        </Polygon>
+
+        <Grid x:Name="Bar" Height="34" VerticalAlignment="Top" Background="#EFEDE4"
+              Opacity="0" IsHitTestVisible="False">
+            <TextBlock x:Name="Caption" Text="Untitled" Foreground="#6B695F" Margin="150,0"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" />
+            <Menu x:Name="MainMenu" IsMainMenu="True" Background="Transparent" FontSize="13"
+                  HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0"
+                  WindowChrome.IsHitTestVisibleInChrome="True">
+                <MenuItem Header="_File" Padding="10,4">
+                    <MenuItem Header="_New" Command="New" InputGestureText="Ctrl+N" />
+                    <MenuItem Header="_Open..." Command="Open" InputGestureText="Ctrl+O" />
+                    <Separator />
+                    <MenuItem Header="_Save" Command="Save" InputGestureText="Ctrl+S" />
+                    <MenuItem Header="Save _As..." Command="SaveAs" InputGestureText="Ctrl+Shift+S" />
+                    <Separator />
+                    <MenuItem Header="_Close" Command="ApplicationCommands.Close" InputGestureText="Ctrl+W" />
+                    <MenuItem Header="E_xit" Click="Exit_Click" InputGestureText="Alt+F4" />
+                </MenuItem>
+            </Menu>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="Minimize_Click"
+                        AutomationProperties.Name="Minimize" />
+                <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xE922;"
+                        Click="Maximize_Click" AutomationProperties.Name="Maximize" />
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE8BB;" Click="Exit_Click"
+                        AutomationProperties.Name="Close window" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
