@@ -10,7 +10,7 @@ public sealed class TextFile
     static readonly UTF8Encoding Utf8 = new(false, true);
 
     Encoding _encoding = Utf8;
-    bool _unixNewlines;
+    string _newline = "\r\n";
 
     public static (TextFile Format, string Text) Read(string path)
     {
@@ -39,16 +39,15 @@ public sealed class TextFile
             }
         }
 
-        // The edit control inserts CRLF, so pure-LF files are converted here and back on save.
-        // Files with mixed endings are left exactly as they are.
-        bool unix = text.Contains('\n') && !text.Contains('\r');
-        if (unix) text = text.Replace("\n", "\r\n");
-        return (new TextFile { _encoding = encoding, _unixNewlines = unix }, text);
+        // In memory every line ends in \n. The file's own kind of line ending returns on save.
+        string newline = text.Contains('\n') && !text.Contains("\r\n") ? "\n" : "\r\n";
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        return (new TextFile { _encoding = encoding, _newline = newline }, text);
     }
 
     public void Write(string path, string text)
     {
-        if (_unixNewlines) text = text.Replace("\r\n", "\n");
+        text = text.Replace("\n", _newline);
         byte[] body;
         try
         {

@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -14,12 +15,14 @@ namespace Olive;
 
 public partial class MainWindow : Window
 {
-    const string FileFilter = "Text files (*.txt)|*.txt|All files (*.*)|*.*";
+    const string OpenFilter = "Markdown and text (*.md;*.markdown;*.txt)|*.md;*.markdown;*.txt|All files (*.*)|*.*";
+    const string SaveFilter = "Markdown (*.md)|*.md";
 
     public MainWindow()
     {
         InitializeComponent();
         SetUpCommands();
+        SetUpFormatting();
         SetUpTypewriter();
         SetUpBar();
         SetUpSounds();
@@ -48,10 +51,14 @@ public partial class MainWindow : Window
 
         Editor.TextChanged += (_, _) =>
         {
-            _modified = _path != null || Editor.Text.Length > 0;
+            if (_placing) return;
+            _modified = _path != null || !PageIsBlank;
             UpdateTitle();
         };
     }
+
+    bool PageIsBlank => Editor.Document.Blocks.FirstBlock == Editor.Document.Blocks.LastBlock
+        && new TextRange(Editor.Document.ContentStart, Editor.Document.ContentEnd).Text.Trim('\r', '\n') == "";
 
     void NewFile()
     {
@@ -61,7 +68,7 @@ public partial class MainWindow : Window
     void OpenWithDialog()
     {
         if (!ConfirmDiscard()) return;
-        var dialog = new OpenFileDialog { Filter = FileFilter };
+        var dialog = new OpenFileDialog { Filter = OpenFilter };
         if (dialog.ShowDialog(this) == true) OpenFile(dialog.FileName);
     }
 
@@ -79,25 +86,44 @@ public partial class MainWindow : Window
         }
     }
 
-    public bool Save() => _path == null ? SaveAs() : SaveTo(_path);
+    /// <summary>
+    /// Everything is saved as .md. A file opened under another name is left as it was, and the
+    /// first save asks where the Markdown version should go.
+    /// </summary>
+    public bool Save() => _path != null && IsMarkdown(_path) ? SaveTo(_path) : SaveAs();
+
+    static bool IsMarkdown(string path) =>
+        Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase);
 
     bool SaveAs()
     {
         var dialog = new SaveFileDialog
         {
-            Filter = FileFilter,
-            DefaultExt = ".txt",
-            FileName = _path == null ? "" : Path.GetFileName(_path),
+            Filter = SaveFilter,
+            DefaultExt = ".md",
+            FileName = _path == null ? "" : Path.GetFileNameWithoutExtension(_path) + ".md",
             InitialDirectory = _path == null ? "" : Path.GetDirectoryName(_path)
         };
-        return dialog.ShowDialog(this) == true && SaveTo(dialog.FileName);
+        if (dialog.ShowDialog(this) != true) return false;
+
+        string path = dialog.FileName;
+        if (!IsMarkdown(path))
+        {
+            // The dialog only warned about the name as typed, so check the real one too.
+            path = Path.ChangeExtension(path, ".md");
+            if (File.Exists(path) && MessageBox.Show(this,
+                    $"{Path.GetFileName(path)} already exists. Replace it?", "Olive",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return false;
+        }
+        return SaveTo(path);
     }
 
     public bool SaveTo(string path)
     {
         try
         {
-            _format.Write(path, Editor.Text);
+            _format.Write(path, Markdown.Save(Editor.Document));
         }
         catch (Exception ex) when (IsFileError(ex))
         {
@@ -128,9 +154,11 @@ public partial class MainWindow : Window
     {
         // Turning undo off and on clears history, so Ctrl+Z can't bring back the previous file.
         Editor.IsUndoEnabled = false;
-        Editor.Text = text;
+        Editor.BeginChange();
+        Markdown.Load(Editor.Document, text);
+        Editor.EndChange();
         Editor.IsUndoEnabled = true;
-        Editor.CaretIndex = 0;
+        Editor.CaretPosition = Editor.Document.ContentStart;
         _path = path;
         _format = format;
         _modified = false;
@@ -160,6 +188,53 @@ public partial class MainWindow : Window
         base.OnClosing(e);
     }
 
+    // ----------------------------------------------------------- Formatting
+
+    // The editor handles Ctrl+B, Ctrl+I and Ctrl+U itself. These are its other formatting
+    // commands, which would be lost on saving because Markdown can't hold them.
+    static readonly HashSet<ICommand> Unsupported =
+    [
+        EditingCommands.AlignLeft, EditingCommands.AlignCenter, EditingCommands.AlignRight,
+        EditingCommands.AlignJustify, EditingCommands.IncreaseFontSize, EditingCommands.DecreaseFontSize,
+        EditingCommands.IncreaseIndentation, EditingCommands.DecreaseIndentation,
+        EditingCommands.ToggleBullets, EditingCommands.ToggleNumbering,
+        EditingCommands.ToggleSubscript, EditingCommands.ToggleSuperscript
+    ];
+
+    void SetUpFormatting()
+    {
+        CommandManager.AddPreviewExecutedHandler(Editor, (_, e) =>
+        {
+            if (Unsupported.Contains(e.Command)) e.Handled = true;
+            else if (e.Command == EditingCommands.EnterLineBreak)
+            {
+                // Shift+Enter is an ordinary new line here.
+                e.Handled = true;
+                EditingCommands.EnterParagraphBreak.Execute(null, Editor);
+            }
+            else if (e.Command == ApplicationCommands.SelectAll) _holdView = true;
+        });
+        Editor.PreviewKeyDown += (_, e) =>
+        {
+            // Tab always types a tab; the editor would sometimes indent the paragraph instead.
+            if (e.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift)) return;
+            e.Handled = true;
+            if (Keyboard.Modifiers == ModifierKeys.Shift) return;
+            Editor.Selection.Text = "\t";
+            Editor.CaretPosition = Editor.Selection.End;
+        };
+        // Paste words only, not fonts, colours and pictures from elsewhere.
+        DataObject.AddPastingHandler(Editor, (_, e) =>
+        {
+            if (e.SourceDataObject.GetData(DataFormats.UnicodeText, true) is string text)
+            {
+                e.DataObject = new DataObject(DataFormats.UnicodeText, text);
+                e.FormatToApply = DataFormats.UnicodeText;
+            }
+            else e.CancelCommand();
+        });
+    }
+
     // ----------------------------------------------------------- Typewriter
     //
     // _centre is the point of the text (in text coordinates) shown at the writing position:
@@ -169,7 +244,8 @@ public partial class MainWindow : Window
 
     Point _centre;
     double _lineHeight;
-    int _anchor;                 // the fixed end of the selection, -1 if unknown
+    bool _holdView;              // Select All was used, which should not move the page
+    bool _placing;
     bool _mouseSelecting;
     bool _centreQueued;
     readonly DispatcherTimer _afterClick = new();
@@ -177,15 +253,7 @@ public partial class MainWindow : Window
     void SetUpTypewriter()
     {
         Editor.TextChanged += (_, _) => QueueCentre();
-        Editor.SelectionChanged += (_, _) =>
-        {
-            if (Editor.SelectionLength == 0) _anchor = Editor.SelectionStart;
-            QueueCentre();
-        };
-        CommandManager.AddPreviewExecutedHandler(Editor, (_, e) =>
-        {
-            if (e.Command == ApplicationCommands.SelectAll) _anchor = -1;
-        });
+        Editor.SelectionChanged += (_, _) => QueueCentre();
         Editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) =>
         {
             if (!_mouseSelecting && !_afterClick.IsEnabled && !_centreQueued) PlacePage();
@@ -231,10 +299,10 @@ public partial class MainWindow : Window
         double before = Shift.X + Carriage.X;
         Editor.UpdateLayout();
         RingAtMargin();
-        int caret = MovingEnd();
-        if (caret >= 0)
+        if (!_holdView)
         {
-            Rect r = Editor.GetRectFromCharacterIndex(caret);
+            // The caret is at the moving end of a selection.
+            Rect r = Editor.CaretPosition.GetCharacterRect(LogicalDirection.Forward);
             if (!r.IsEmpty)
             {
                 _lineHeight = r.Height;
@@ -242,19 +310,13 @@ public partial class MainWindow : Window
                                     r.Y + r.Height / 2 + Editor.VerticalOffset);
             }
         }
+        _holdView = false;
         PlacePage();
 
         // Typing on during a carriage return finishes it at once.
         Carriage.BeginAnimation(TranslateTransform.XProperty, null);
         if (_returning) ReturnCarriage(before - Shift.X);
         _returning = false;
-    }
-
-    /// <summary>The end of the selection that the caret is on, or -1 if there is no telling.</summary>
-    int MovingEnd()
-    {
-        int start = Editor.SelectionStart, end = start + Editor.SelectionLength;
-        return _anchor == start ? end : _anchor == end ? start : -1;
     }
 
     void PlacePage()
@@ -264,7 +326,14 @@ public partial class MainWindow : Window
 
         Editor.Height = height;
         double needed = _centre.X + width;
-        if (double.IsNaN(Editor.Width) || Editor.Width < needed) Editor.Width = needed + 2000;
+        if (double.IsNaN(Editor.Width) || Editor.Width < needed)
+        {
+            // Lines wrap at the document's width, so it is kept wider than the text.
+            _placing = true;
+            Editor.Width = needed + 2000;
+            Editor.Document.PageWidth = Math.Min(Editor.Width, 1_000_000);
+            _placing = false;
+        }
         Editor.UpdateLayout();
 
         double top = _centre.Y - WritingLine;
@@ -289,8 +358,8 @@ public partial class MainWindow : Window
     void ClickBesideText(object sender, MouseButtonEventArgs e)
     {
         Editor.Focus();
-        int index = Editor.GetCharacterIndexFromPoint(e.GetPosition(Editor), true);
-        if (index >= 0) Editor.CaretIndex = index;
+        if (Editor.GetPositionFromPoint(e.GetPosition(Editor), true) is { } position)
+            Editor.CaretPosition = position;
         e.Handled = true;
     }
 
@@ -310,7 +379,9 @@ public partial class MainWindow : Window
     const int BellColumn = 160;
     readonly TypewriterSounds _sounds = new();
     bool _returning;             // Enter was pressed and the page has not moved yet
-    int? _typedFrom;             // where text was inserted since the page last moved
+    bool _typed;                 // text was changed since the page last moved
+    Paragraph? _line;            // where the caret was when the page last moved
+    int _column;
 
     void SetUpSounds()
     {
@@ -322,9 +393,7 @@ public partial class MainWindow : Window
         };
         Editor.TextChanged += (_, e) =>
         {
-            if (e.UndoAction is UndoAction.Undo or UndoAction.Redo) return;
-            foreach (TextChange change in e.Changes)
-                if (change.AddedLength > 0) _typedFrom = Math.Min(_typedFrom ?? int.MaxValue, change.Offset);
+            if (e.UndoAction is not (UndoAction.Undo or UndoAction.Redo)) _typed = true;
         };
         Closed += (_, _) => _sounds.Dispose();
     }
@@ -332,14 +401,11 @@ public partial class MainWindow : Window
     /// <summary>Rings the bell when typing carries the caret across the line limit.</summary>
     void RingAtMargin()
     {
-        if (_typedFrom is not { } from) return;
-        _typedFrom = null;
-        int caret = Editor.CaretIndex;
-        int line = Editor.GetLineIndexFromCharacterIndex(caret);
-        if (line < 0) return;
-        int lineStart = Editor.GetCharacterIndexFromLineIndex(line);
-        if (from >= lineStart && from - lineStart < BellColumn && caret - lineStart >= BellColumn)
+        Paragraph? line = Editor.CaretPosition.Paragraph;
+        int column = line == null ? 0 : new TextRange(line.ContentStart, Editor.CaretPosition).Text.Length;
+        if (_typed && line == _line && _column < BellColumn && column >= BellColumn)
             _sounds.Play(TypewriterSound.Bell);
+        (_typed, _line, _column) = (false, line, column);
     }
 
     /// <summary>Drags the page back to the right, ratcheting for as long as it moves.</summary>
