@@ -240,7 +240,7 @@ public partial class MainWindow : Window
     // _centre is the point of the text (in text coordinates) shown at the writing position:
     // the middle of the page across, its bottom line down. Normally that is the caret. The editor is exactly as tall as the page, so only visible lines
     // are drawn: it scrolls internally as far as it can, and is shifted for the remainder (above
-    // the first line and below the last). Horizontally it is just made wide enough and shifted.
+    // the first line and below the last). Horizontally it holds a whole line and is just shifted.
 
     Point _centre;
     double _lineHeight;
@@ -298,11 +298,13 @@ public partial class MainWindow : Window
         _afterClick.Stop();
         double before = Shift.X + Carriage.X;
         Editor.UpdateLayout();
-        RingAtMargin();
+        bool wrapped = CheckMargin();
         if (!_holdView)
         {
-            // The caret is at the moving end of a selection.
-            Rect r = Editor.CaretPosition.GetCharacterRect(LogicalDirection.Forward);
+            // The caret is at the moving end of a selection. Where a line wraps, its direction
+            // says whether it is at the end of one line or the start of the next.
+            TextPointer caret = Editor.CaretPosition;
+            Rect r = caret.GetCharacterRect(caret.LogicalDirection);
             if (!r.IsEmpty)
             {
                 _lineHeight = r.Height;
@@ -315,7 +317,7 @@ public partial class MainWindow : Window
 
         // Typing on during a carriage return finishes it at once.
         Carriage.BeginAnimation(TranslateTransform.XProperty, null);
-        if (_returning) ReturnCarriage(before - Shift.X);
+        if (_returning || wrapped) ReturnCarriage(before - Shift.X);
         _returning = false;
     }
 
@@ -325,13 +327,20 @@ public partial class MainWindow : Window
         if (width == 0 || height == 0) return;
 
         Editor.Height = height;
-        double needed = _centre.X + width;
-        if (double.IsNaN(Editor.Width) || Editor.Width < needed)
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        double cell = new FormattedText("0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface(Editor.FontFamily, Editor.FontStyle, Editor.FontWeight, Editor.FontStretch),
+            Editor.FontSize, Brushes.Black, null, TextFormattingMode.Display, dpi.PixelsPerDip).Width;
+
+        // The document wraps by itself, between words, at its own width. Half a cell to spare
+        // keeps rounding from costing a character. The editor is wider still because spaces
+        // typed at the very end of a line run on past the margin.
+        double paper = (WrapColumn + 0.5) * cell;
+        if (Editor.Document.PageWidth != paper)
         {
-            // Lines wrap at the document's width, so it is kept wider than the text.
             _placing = true;
-            Editor.Width = needed + 2000;
-            Editor.Document.PageWidth = Math.Min(Editor.Width, 1_000_000);
+            Editor.Document.PageWidth = paper;
+            Editor.Width = paper + 30 * cell;
             _placing = false;
         }
         Editor.UpdateLayout();
@@ -343,14 +352,10 @@ public partial class MainWindow : Window
         Editor.UpdateLayout();
 
         // Whole device pixels keep the letters sharp.
-        DpiScale dpi = VisualTreeHelper.GetDpi(this);
         Shift.X = Math.Round((width / 2 - _centre.X) * dpi.DpiScaleX) / dpi.DpiScaleX;
         Shift.Y = Math.Round((Editor.VerticalOffset - top) * dpi.DpiScaleY) / dpi.DpiScaleY;
 
         // The next letter fills the cell to the right of the caret; point at the middle of it.
-        double cell = new FormattedText("0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(Editor.FontFamily, Editor.FontStyle, Editor.FontWeight, Editor.FontStretch),
-            Editor.FontSize, Brushes.Black, null, TextFormattingMode.Display, dpi.PixelsPerDip).Width;
         PointerShift.X = width / 2 + cell / 2 - Pointer.Points[1].X;
     }
 
@@ -376,12 +381,12 @@ public partial class MainWindow : Window
 
     // --------------------------------------------------------------- Sound
 
-    const int BellColumn = 160;
+    const int BellColumn = 60, WrapColumn = 70;
     readonly TypewriterSounds _sounds = new();
     bool _returning;             // Enter was pressed and the page has not moved yet
     bool _typed;                 // text was changed since the page last moved
     Paragraph? _line;            // where the caret was when the page last moved
-    int _column;
+    int _lineStart, _column;
 
     void SetUpSounds()
     {
@@ -398,14 +403,28 @@ public partial class MainWindow : Window
         Closed += (_, _) => _sounds.Dispose();
     }
 
-    /// <summary>Rings the bell when typing carries the caret across the line limit.</summary>
-    void RingAtMargin()
+    /// <summary>
+    /// Rings the bell when typing carries the caret past the bell column.
+    /// True if typing has just wrapped the caret on to a new line.
+    /// </summary>
+    bool CheckMargin()
     {
-        Paragraph? line = Editor.CaretPosition.Paragraph;
-        int column = line == null ? 0 : new TextRange(line.ContentStart, Editor.CaretPosition).Text.Length;
-        if (_typed && line == _line && _column < BellColumn && column >= BellColumn)
+        TextPointer caret = Editor.CaretPosition;
+        Paragraph? paragraph = caret.Paragraph;
+        int start = 0, column = 0;
+        if (paragraph != null)
+        {
+            // The line as it appears on the page, which may be one of several in the paragraph.
+            TextPointer line = caret.GetLineStartPosition(0) ?? paragraph.ContentStart;
+            start = new TextRange(paragraph.ContentStart, line).Text.Length;
+            column = new TextRange(line, caret).Text.Length;
+        }
+        bool typedHere = _typed && paragraph == _line;
+        if (typedHere && start == _lineStart && _column < BellColumn && column >= BellColumn)
             _sounds.Play(TypewriterSound.Bell);
-        (_typed, _line, _column) = (false, line, column);
+        bool wrapped = typedHere && start > _lineStart;
+        (_typed, _line, _lineStart, _column) = (false, paragraph, start, column);
+        return wrapped;
     }
 
     /// <summary>Drags the page back to the right, ratcheting for as long as it moves.</summary>
