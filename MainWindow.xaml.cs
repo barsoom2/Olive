@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -103,28 +104,27 @@ public partial class MainWindow : Window
     static bool IsMarkdown(string path) =>
         Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase);
 
+    static string AsMarkdown(string path) => IsMarkdown(path) ? path : Path.ChangeExtension(path, ".md");
+
     bool SaveAs()
     {
         var dialog = new SaveFileDialog
         {
             Filter = SaveFilter,
             DefaultExt = ".md",
+            OverwritePrompt = false,   // it would ask about the name as typed, not as saved
             FileName = _path == null ? "" : Path.GetFileNameWithoutExtension(_path) + ".md",
             InitialDirectory = _path == null ? "" : Path.GetDirectoryName(_path)
         };
-        if (dialog.ShowDialog(this) != true) return false;
-
-        string path = dialog.FileName;
-        if (!IsMarkdown(path))
+        dialog.FileOk += (_, e) =>
         {
-            // The dialog only warned about the name as typed, so check the real one too.
-            path = Path.ChangeExtension(path, ".md");
+            string path = AsMarkdown(dialog.FileName);
             if (File.Exists(path) && MessageBox.Show(this,
                     $"{Path.GetFileName(path)} already exists. Replace it?", "Olive",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                return false;
-        }
-        return SaveTo(path);
+                e.Cancel = true;   // back to the dialog to choose another name
+        };
+        return dialog.ShowDialog(this) == true && SaveTo(AsMarkdown(dialog.FileName));
     }
 
     public bool SaveTo(string path)
@@ -270,6 +270,10 @@ public partial class MainWindow : Window
         DataObject.AddCopyingHandler(Editor, (_, e) =>
         {
             string text = Editor.Selection.Text;
+            // A selection reaching the end of the document claims a line break that isn't there.
+            if (text.EndsWith("\r\n")
+                && Editor.Selection.End.GetNextInsertionPosition(LogicalDirection.Forward) == null)
+                text = text[..^2];
             if (e.IsDragDrop || string.IsNullOrWhiteSpace(text)) return;
             _snippets.Remove(text);
             _snippets.Insert(0, text);
@@ -341,6 +345,20 @@ public partial class MainWindow : Window
             Editor.Selection.Text = "\t";
             Editor.CaretPosition = Editor.Selection.End;
         };
+        // Typed text is tagged with the keyboard's language. Where that differs from the page's,
+        // the tagging makes the editor forget a Ctrl+B pressed just before, so keep them the same.
+        void MatchLanguage()
+        {
+            _placing = true;
+            Editor.Document.Language = XmlLanguage.GetLanguage(
+                InputLanguageManager.Current.CurrentInputLanguage.IetfLanguageTag);
+            _placing = false;
+        }
+        void LanguageChanged(object sender, InputLanguageEventArgs e) => MatchLanguage();
+        InputLanguageManager.Current.InputLanguageChanged += LanguageChanged;
+        Closed += (_, _) => InputLanguageManager.Current.InputLanguageChanged -= LanguageChanged;
+        MatchLanguage();
+
         // Paste words only, not fonts, colours and pictures from elsewhere.
         DataObject.AddPastingHandler(Editor, (_, e) =>
         {
@@ -536,7 +554,10 @@ public partial class MainWindow : Window
         // The document wraps by itself, between words, at its own width. Half a cell to spare
         // keeps rounding from costing a character. The editor is wider still because spaces
         // typed at the very end of a line run on past the margin.
-        double paper = (WrapColumn + 0.5) * _cell;
+        // The control insists on a little padding at the sides, whatever the document asks for.
+        Thickness padding = Editor.Document.PagePadding;
+        double sides = double.IsNaN(padding.Left + padding.Right) ? 0 : padding.Left + padding.Right;
+        double paper = (WrapColumn + 0.5) * _cell + sides;
         if (Editor.Document.PageWidth != paper)
         {
             _placing = true;
