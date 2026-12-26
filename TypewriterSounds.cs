@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace Olive;
 
-public enum TypewriterSound { Clack, Bell, Ratchet }
+public enum TypewriterSound { Clack, Bell, Ratchet, Suck }
 
 /// <summary>
 /// Plays the noises of a typewriter. They are synthesised, and each voice has its own open output
@@ -41,8 +41,7 @@ public sealed class TypewriterSounds : IDisposable
                 return false;
             }
             Voice voice = voices[_next++ % voices.Count];
-            uint flags = (uint)Marshal.ReadInt32(voice.Header, FieldOffset(nameof(WaveHeader.Flags)));
-            if ((flags & InQueue) != 0) return true;   // that many are already sounding
+            if (IsPlaying(voice)) return true;   // that many are already sounding
             int bytes = (int)Math.Min(voice.Bytes, (long)milliseconds * Rate / 1000 * 2);
             Marshal.WriteInt32(voice.Header, FieldOffset(nameof(WaveHeader.Length)), bytes);
             if (waveOutWrite(voice.Device, voice.Header, HeaderSize) == 0) return true;
@@ -51,6 +50,9 @@ public sealed class TypewriterSounds : IDisposable
         }
         finally { Monitor.Exit(_lock); }
     }
+
+    static bool IsPlaying(Voice voice) =>
+        ((uint)Marshal.ReadInt32(voice.Header, FieldOffset(nameof(WaveHeader.Flags))) & InQueue) != 0;
 
     static int FieldOffset(string field) => (int)Marshal.OffsetOf<WaveHeader>(field);
 
@@ -65,6 +67,7 @@ public sealed class TypewriterSounds : IDisposable
             for (int i = 0; i < 6; i++) Add(TypewriterSound.Clack, Clack(i));
             for (int i = 0; i < 2; i++) Add(TypewriterSound.Bell, Bell());
             for (int i = 0; i < 2; i++) Add(TypewriterSound.Ratchet, Ratchet());
+            Add(TypewriterSound.Suck, Suck());
             lock (_lock) _opening = false;
         });
     }
@@ -165,6 +168,29 @@ public sealed class TypewriterSounds : IDisposable
         });
     }
 
+    /// <summary>
+    /// A file being sucked into the disk: a rush of air that swells and rises in pitch as the
+    /// gap narrows, is cut off sharply, and ends in a small soft pop.
+    /// </summary>
+    public static short[] Suck()
+    {
+        const double shutAt = 0.26;
+        var random = new Random(11);
+        double low = 0, band = 0;   // state of a resonant filter that is swept upwards
+        return Render(0.33, 0.35, t =>
+        {
+            double progress = Math.Min(1, t / shutAt);
+            double centre = 420 * Math.Pow(6.5, progress);
+            double f = 2 * Math.Sin(Math.PI * centre / Rate);
+            low += f * band;
+            band += f * (random.NextDouble() * 2 - 1 - low - 0.30 * band);
+
+            double swell = progress * progress * Math.Clamp((shutAt - t) / 0.008, 0, 1);
+            double pop = t < shutAt ? 0 : 0.9 * Ring(t - shutAt, 210, 0.014);
+            return band * swell + pop;
+        });
+    }
+
     static double Ring(double t, double hz, double decay) =>
         Math.Sin(2 * Math.PI * hz * t) * Math.Exp(-t / decay);
 
@@ -197,6 +223,9 @@ public sealed class TypewriterSounds : IDisposable
         lock (_lock)
         {
             _disposed = true;
+            // Saving on the way out: let the file finish going in. The window has already gone.
+            if (_voices.TryGetValue(TypewriterSound.Suck, out var saving))
+                for (int i = 0; i < 40 && saving.Any(IsPlaying); i++) Thread.Sleep(10);
             CloseAll();
         }
     }

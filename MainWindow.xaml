@@ -32,7 +32,7 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="RecentButton" TargetType="Button">
+        <Style x:Key="SideButton" TargetType="Button">
             <Setter Property="Width" Value="100" />
             <Setter Property="Height" Value="40" />
             <Setter Property="Focusable" Value="False" />
@@ -114,6 +114,10 @@
         <!-- Recent files, only while the window is large. They start below the menu strip. -->
         <StackPanel x:Name="Recent" HorizontalAlignment="Left" VerticalAlignment="Top"
                     Margin="20,54,0,0" Visibility="Collapsed" />
+
+        <!-- Recently cut and copied text, opposite the recent files. -->
+        <StackPanel x:Name="SnippetPanel" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,54,20,0" Visibility="Collapsed" />
 
         <Grid x:Name="Bar" Height="34" VerticalAlignment="Top" Background="#EFEDE4"
               Opacity="0" IsHitTestVisible="False">

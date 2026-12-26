@@ -27,6 +27,7 @@ public partial class MainWindow : Window
         SetUpTypewriter();
         SetUpBar();
         SetUpRecent();
+        SetUpSnippets();
         SetUpSounds();
         Loaded += (_, _) => { Editor.Focus(); CentreOnCaret(); };
     }
@@ -137,6 +138,7 @@ public partial class MainWindow : Window
             ShowError($"Could not save the file.\n\n{ex.Message}");
             return false;
         }
+        _sounds.Play(TypewriterSound.Suck);
         _path = path;
         _modified = false;
         UpdateTitle();
@@ -204,18 +206,19 @@ public partial class MainWindow : Window
 
     void SetUpRecent()
     {
-        Root.SizeChanged += (_, _) => FitRecent();
-        DpiChanged += (_, _) => FitRecent();
+        Root.SizeChanged += (_, _) => FitSides();
+        DpiChanged += (_, _) => FitSides();
         ShowRecent();
     }
 
     /// <summary>Shows the buttons only when the window is at least 1400 by 900 screen pixels.</summary>
-    void FitRecent()
+    void FitSides()
     {
         DpiScale dpi = VisualTreeHelper.GetDpi(this);
         bool room = Math.Round(Root.ActualWidth * dpi.DpiScaleX) >= 1400
                  && Math.Round(Root.ActualHeight * dpi.DpiScaleY) >= 900;
-        Recent.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
+        Recent.Visibility = SnippetPanel.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
+        ShowSnippets();
     }
 
     /// <summary>Lists the latest files, newest at the top, apart from the one being edited.</summary>
@@ -224,18 +227,24 @@ public partial class MainWindow : Window
         Recent.Children.Clear();
         foreach (string file in RecentFiles.Load().Where(f => !RecentFiles.Same(f, _path)).Take(RecentShown))
         {
-            string name = Path.GetFileName(file);
-            var button = new Button
-            {
-                Style = (Style)FindResource("RecentButton"),
-                Content = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis },
-                ToolTip = file,
-                Margin = new Thickness(0, Recent.Children.Count == 0 ? 0 : 20, 0, 0)
-            };
-            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            Button button = SideButton(Path.GetFileName(file), file);
+            if (Recent.Children.Count > 0) button.Margin = new Thickness(0, SideGap, 0, 0);
             button.Click += (_, _) => SwitchTo(file);
             Recent.Children.Add(button);
         }
+    }
+
+    /// <summary>A button for either side of the page, with its label cropped to fit.</summary>
+    Button SideButton(string label, string tip)
+    {
+        var button = new Button
+        {
+            Style = (Style)FindResource("SideButton"),
+            Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis },
+            ToolTip = new TextBlock { Text = tip, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, label);
+        return button;
     }
 
     void SwitchTo(string file)
@@ -245,6 +254,56 @@ public partial class MainWindow : Window
         if (OpenFile(file) || File.Exists(file)) return;
         RecentFiles.Remove(file);
         ShowRecent();
+    }
+
+    // ------------------------------------------------------------- Snippets
+
+    const int SnippetsKept = 9;
+    const double SideGap = 20, SideHeight = 40;
+
+    // Newest first. Never written to disk, as what people copy can be private.
+    readonly List<string> _snippets = [];
+
+    void SetUpSnippets()
+    {
+        // Raised for both cut and copy, while the text is still selected.
+        DataObject.AddCopyingHandler(Editor, (_, e) =>
+        {
+            string text = Editor.Selection.Text;
+            if (e.IsDragDrop || string.IsNullOrWhiteSpace(text)) return;
+            _snippets.Remove(text);
+            _snippets.Insert(0, text);
+            if (_snippets.Count > SnippetsKept) _snippets.RemoveAt(SnippetsKept);
+            ShowSnippets();
+        });
+    }
+
+    void ShowSnippets()
+    {
+        SnippetPanel.Children.Clear();
+        // Spaced like the recent files if there is height for nine, otherwise closer together.
+        double space = Page.ActualHeight - SnippetPanel.Margin.Top;
+        double gap = Math.Clamp((space - SnippetsKept * SideHeight) / (SnippetsKept - 1), 6, SideGap);
+        int fit = Math.Max(0, (int)((space + gap) / (SideHeight + gap)));
+        foreach (string text in _snippets.Take(fit))
+        {
+            // One line for the label, however the text is laid out.
+            string start = text.TrimStart();
+            string label = string.Join(' ', start[..Math.Min(100, start.Length)]
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            Button button = SideButton(label, text.Length > 600 ? text[..600] + "\u2026" : text);
+            if (SnippetPanel.Children.Count > 0) button.Margin = new Thickness(0, gap, 0, 0);
+            button.Click += (_, _) => PasteSnippet(text);
+            SnippetPanel.Children.Add(button);
+        }
+    }
+
+    /// <summary>Puts a snippet in at the cursor, replacing any selected text as pasting does.</summary>
+    void PasteSnippet(string text)
+    {
+        Editor.Selection.Text = text;
+        Editor.CaretPosition = Editor.Selection.End;
+        Editor.Focus();
     }
 
     // ----------------------------------------------------------- Formatting
