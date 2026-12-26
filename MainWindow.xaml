@@ -32,6 +32,30 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="RecentButton" TargetType="Button">
+            <Setter Property="Width" Value="100" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Foreground" Value="#6B695F" />
+            <Setter Property="Background" Value="#FBFAF5" />
+            <Setter Property="BorderBrush" Value="#A9A9A9" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" Padding="8,0"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#EFEDE4" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
 
     <Grid x:Name="Root">
@@ -87,6 +111,10 @@
             </Polygon.RenderTransform>
         </Polygon>
 
+        <!-- Recent files, only while the window is large. They start below the menu strip. -->
+        <StackPanel x:Name="Recent" HorizontalAlignment="Left" VerticalAlignment="Top"
+                    Margin="20,54,0,0" Visibility="Collapsed" />
+
         <Grid x:Name="Bar" Height="34" VerticalAlignment="Top" Background="#EFEDE4"
               Opacity="0" IsHitTestVisible="False">
             <TextBlock x:Name="Caption" Text="Untitled" Foreground="#6B695F" Margin="150,0"
@@ -104,6 +132,10 @@
                     <Separator />
                     <MenuItem Header="_Close" Command="ApplicationCommands.Close" InputGestureText="Ctrl+W" />
                     <MenuItem Header="E_xit" Click="Exit_Click" InputGestureText="Alt+F4" />
+                </MenuItem>
+                <MenuItem Header="_Mode" Padding="10,4">
+                    <MenuItem x:Name="LatinItem" Header="_Latin" IsChecked="True" Click="Latin_Click" />
+                    <MenuItem x:Name="CopticItem" Header="_Coptic" Click="Coptic_Click" />
                 </MenuItem>
             </Menu>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

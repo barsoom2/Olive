@@ -23,8 +23,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         SetUpCommands();
         SetUpFormatting();
+        SetUpModes();
         SetUpTypewriter();
         SetUpBar();
+        SetUpRecent();
         SetUpSounds();
         Loaded += (_, _) => { Editor.Focus(); CentreOnCaret(); };
     }
@@ -52,6 +54,7 @@ public partial class MainWindow : Window
         Editor.TextChanged += (_, _) =>
         {
             if (_placing) return;
+            _recount = true;
             _modified = _path != null || !PageIsBlank;
             UpdateTitle();
         };
@@ -72,17 +75,21 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true) OpenFile(dialog.FileName);
     }
 
-    public void OpenFile(string path)
+    public bool OpenFile(string path)
     {
         try
         {
             path = Path.GetFullPath(path);
             var (format, text) = TextFile.Read(path);
             SetDocument(path, format, text);
+            RecentFiles.Add(path);
+            ShowRecent();
+            return true;
         }
         catch (Exception ex) when (IsFileError(ex))
         {
             ShowError($"Could not open the file.\n\n{ex.Message}");
+            return false;
         }
     }
 
@@ -133,6 +140,8 @@ public partial class MainWindow : Window
         _path = path;
         _modified = false;
         UpdateTitle();
+        RecentFiles.Add(path);
+        ShowRecent();
         return true;
     }
 
@@ -165,6 +174,7 @@ public partial class MainWindow : Window
         UpdateTitle();
         Editor.Focus();
         QueueCentre();
+        ShowRecent();
     }
 
     string DisplayName => _path == null ? "Untitled" : Path.GetFileName(_path);
@@ -186,6 +196,55 @@ public partial class MainWindow : Window
     {
         if (!ConfirmDiscard()) e.Cancel = true;
         base.OnClosing(e);
+    }
+
+    // --------------------------------------------------------- Recent files
+
+    const int RecentShown = 4;
+
+    void SetUpRecent()
+    {
+        Root.SizeChanged += (_, _) => FitRecent();
+        DpiChanged += (_, _) => FitRecent();
+        ShowRecent();
+    }
+
+    /// <summary>Shows the buttons only when the window is at least 1400 by 900 screen pixels.</summary>
+    void FitRecent()
+    {
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        bool room = Math.Round(Root.ActualWidth * dpi.DpiScaleX) >= 1400
+                 && Math.Round(Root.ActualHeight * dpi.DpiScaleY) >= 900;
+        Recent.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Lists the latest files, newest at the top, apart from the one being edited.</summary>
+    void ShowRecent()
+    {
+        Recent.Children.Clear();
+        foreach (string file in RecentFiles.Load().Where(f => !RecentFiles.Same(f, _path)).Take(RecentShown))
+        {
+            string name = Path.GetFileName(file);
+            var button = new Button
+            {
+                Style = (Style)FindResource("RecentButton"),
+                Content = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis },
+                ToolTip = file,
+                Margin = new Thickness(0, Recent.Children.Count == 0 ? 0 : 20, 0, 0)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            button.Click += (_, _) => SwitchTo(file);
+            Recent.Children.Add(button);
+        }
+    }
+
+    void SwitchTo(string file)
+    {
+        // Backing out of naming a new file, or a failed save, leaves everything where it was.
+        if (_modified && !Save()) return;
+        if (OpenFile(file) || File.Exists(file)) return;
+        RecentFiles.Remove(file);
+        ShowRecent();
     }
 
     // ----------------------------------------------------------- Formatting
@@ -235,6 +294,59 @@ public partial class MainWindow : Window
         });
     }
 
+    // ---------------------------------------------------------------- Modes
+
+    bool _coptic;
+
+    void SetUpModes()
+    {
+        // The typewriter font has no Coptic, so those letters come from Segoe UI Historic. That
+        // has Latin letters too, so it may only follow a typewriter font that is really there.
+        bool cascadia = Fonts.SystemFontFamilies.Any(f => f.Source == "Cascadia Mono");
+        Editor.FontFamily = Editor.Document.FontFamily = new FontFamily(
+            (cascadia ? "Cascadia Mono" : "Consolas") + ", Segoe UI Historic, Segoe UI Symbol, Courier New");
+
+        Editor.PreviewTextInput += (_, e) =>
+        {
+            if (!_coptic) return;
+            string text = Coptic.FromTyped(e.Text);
+            if (text == e.Text) return;
+            e.Handled = true;
+            InsertTyped(text);
+        };
+        // Not the Preview event: the menu has to see that Alt was used with another key, or
+        // letting go of Alt would open it.
+        Editor.KeyDown += (_, e) =>
+        {
+            if (!_coptic || e.Key != Key.System
+                || (Keyboard.Modifiers & ~ModifierKeys.Shift) != ModifierKeys.Alt) return;
+            bool capital = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ^ Keyboard.IsKeyToggled(Key.CapsLock);
+            if (Coptic.FromAlt(e.SystemKey, capital) is not { } text) return;
+            e.Handled = true;
+            _sounds.Play(TypewriterSound.Clack);
+            InsertTyped(text);
+        };
+    }
+
+    /// <summary>Types text as if it came from the keyboard, so undo and Ctrl+B and so on apply.</summary>
+    void InsertTyped(string text) =>
+        Editor.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice,
+            new TextComposition(InputManager.Current, Editor, text))
+        {
+            RoutedEvent = TextCompositionManager.TextInputEvent
+        });
+
+    void Latin_Click(object sender, RoutedEventArgs e) => SetMode(coptic: false);
+
+    void Coptic_Click(object sender, RoutedEventArgs e) => SetMode(coptic: true);
+
+    void SetMode(bool coptic)
+    {
+        _coptic = coptic;
+        LatinItem.IsChecked = !coptic;
+        CopticItem.IsChecked = coptic;
+    }
+
     // ----------------------------------------------------------- Typewriter
     //
     // _centre is the point of the text (in text coordinates) shown at the writing position:
@@ -244,6 +356,7 @@ public partial class MainWindow : Window
 
     Point _centre;
     double _lineHeight;
+    double _cell = 12;           // width of one typewriter character
     bool _holdView;              // Select All was used, which should not move the page
     bool _placing;
     bool _mouseSelecting;
@@ -297,6 +410,8 @@ public partial class MainWindow : Window
         _centreQueued = false;
         _afterClick.Stop();
         double before = Shift.X + Carriage.X;
+        FitFont();
+        FitPaper();
         Editor.UpdateLayout();
         bool wrapped = CheckMargin();
         if (!_holdView)
@@ -321,6 +436,57 @@ public partial class MainWindow : Window
         _returning = false;
     }
 
+    const double FullSize = 20, Point = 96.0 / 72;   // 15 point type, in WPF units
+    bool _recount;               // the text has changed since its length was last checked
+
+    /// <summary>Long documents are set smaller: a point past 1500 characters, two past 3000.</summary>
+    void FitFont()
+    {
+        if (!_recount) return;
+        _recount = false;
+        int length = CountCharacters(upTo: 3001);
+        double size = FullSize - (length > 3000 ? 2 : length > 1500 ? 1 : 0) * Point;
+        if (Editor.FontSize == size) return;
+        _placing = true;
+        Editor.FontSize = Editor.Document.FontSize = size;
+        _placing = false;
+    }
+
+    /// <summary>
+    /// Counts letters, spaces and punctuation but not line breaks. It stops once the limit is
+    /// reached, so that typing in a very long document stays quick.
+    /// </summary>
+    int CountCharacters(int upTo)
+    {
+        int count = 0;
+        for (TextPointer? at = Editor.Document.ContentStart; at != null && count < upTo;
+             at = at.GetNextContextPosition(LogicalDirection.Forward))
+            if (at.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+                count += at.GetTextRunLength(LogicalDirection.Forward);
+        return count;
+    }
+
+    /// <summary>Sets the width at which lines wrap, to suit the size of the type.</summary>
+    void FitPaper()
+    {
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        _cell = new FormattedText("0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface(Editor.FontFamily, Editor.FontStyle, Editor.FontWeight, Editor.FontStretch),
+            Editor.FontSize, Brushes.Black, null, TextFormattingMode.Display, dpi.PixelsPerDip).Width;
+
+        // The document wraps by itself, between words, at its own width. Half a cell to spare
+        // keeps rounding from costing a character. The editor is wider still because spaces
+        // typed at the very end of a line run on past the margin.
+        double paper = (WrapColumn + 0.5) * _cell;
+        if (Editor.Document.PageWidth != paper)
+        {
+            _placing = true;
+            Editor.Document.PageWidth = paper;
+            Editor.Width = paper + 30 * _cell;
+            _placing = false;
+        }
+    }
+
     void PlacePage()
     {
         double width = Page.ActualWidth, height = Page.ActualHeight;
@@ -328,21 +494,7 @@ public partial class MainWindow : Window
 
         Editor.Height = height;
         DpiScale dpi = VisualTreeHelper.GetDpi(this);
-        double cell = new FormattedText("0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(Editor.FontFamily, Editor.FontStyle, Editor.FontWeight, Editor.FontStretch),
-            Editor.FontSize, Brushes.Black, null, TextFormattingMode.Display, dpi.PixelsPerDip).Width;
-
-        // The document wraps by itself, between words, at its own width. Half a cell to spare
-        // keeps rounding from costing a character. The editor is wider still because spaces
-        // typed at the very end of a line run on past the margin.
-        double paper = (WrapColumn + 0.5) * cell;
-        if (Editor.Document.PageWidth != paper)
-        {
-            _placing = true;
-            Editor.Document.PageWidth = paper;
-            Editor.Width = paper + 30 * cell;
-            _placing = false;
-        }
+        FitPaper();
         Editor.UpdateLayout();
 
         double top = _centre.Y - WritingLine;
@@ -356,7 +508,7 @@ public partial class MainWindow : Window
         Shift.Y = Math.Round((Editor.VerticalOffset - top) * dpi.DpiScaleY) / dpi.DpiScaleY;
 
         // The next letter fills the cell to the right of the caret; point at the middle of it.
-        PointerShift.X = width / 2 + cell / 2 - Pointer.Points[1].X;
+        PointerShift.X = width / 2 + _cell / 2 - Pointer.Points[1].X;
     }
 
     /// <summary>Clicks on the blank paper around the text go to the nearest character.</summary>
@@ -417,7 +569,10 @@ public partial class MainWindow : Window
             // The line as it appears on the page, which may be one of several in the paragraph.
             TextPointer line = caret.GetLineStartPosition(0) ?? paragraph.ContentStart;
             start = new TextRange(paragraph.ContentStart, line).Text.Length;
-            column = new TextRange(line, caret).Text.Length;
+            // Measured by distance, as Coptic letters are not all one width.
+            Rect from = line.GetCharacterRect(LogicalDirection.Forward);
+            Rect to = caret.GetCharacterRect(caret.LogicalDirection);
+            if (!from.IsEmpty && !to.IsEmpty) column = (int)Math.Round((to.X - from.X) / _cell);
         }
         bool typedHere = _typed && paragraph == _line;
         if (typedHere && start == _lineStart && _column < BellColumn && column >= BellColumn)
@@ -481,7 +636,7 @@ public partial class MainWindow : Window
         bool near = p.X >= 0 && p.X <= Root.ActualWidth && p.Y >= -8 && p.Y <= limit;
         // Also stay while the menu is in use, including from the keyboard (Alt or F10).
         bool show = near || MainMenu.IsKeyboardFocusWithin
-                         || ((MenuItem)MainMenu.Items[0]).IsSubmenuOpen;
+                         || MainMenu.Items.OfType<MenuItem>().Any(m => m.IsSubmenuOpen);
         if (show == _barShown) return;
 
         _barShown = show;
